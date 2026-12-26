@@ -11,6 +11,9 @@ SELECT filename, width, height, camera_model, taken_at
 FROM read_image_metadata('photos/**/*.jpg');
 ```
 
+> The first line works from the day DuckDB has taken the extension into its community list. We ask for that on 28 December
+> 2026. Until then, [build it](#build-and-test) and load the file with `duckdb -unsigned`.
+
 It reads JPEG, PNG, WebP, HEIC, AVIF and TIFF, and the size of GIF. It never decodes pixels, and it fetches only the
 parts of a file that hold the notes. For a 9.2 MB JPEG on a web server that is one request of 64 KB. A folder of 2,047
 pictures (1.3 GB) takes 0.3 seconds on an M-series MacBook once the files are in the disk cache.
