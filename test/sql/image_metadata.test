@@ -1,0 +1,100 @@
+# name: test/sql/image_metadata.test
+# description: image_metadata and image_ai_origin, for pictures that are already in a query
+# group: [image_metadata]
+
+# Before the extension is loaded, the function does not exist.
+statement error
+SELECT image_metadata(''::BLOB);
+----
+Catalog Error: Scalar Function with name image_metadata does not exist!
+
+require image_metadata
+
+query IIII
+SELECT m.format, m.width, m.height, m.orientation FROM (SELECT image_metadata(content) AS m FROM read_blob('test/images/photo.jpg'));
+----
+jpeg	4032	3024	6
+
+query IIII
+SELECT m.taken_at, m.camera_make, m.camera_model, m.lens_model FROM (SELECT image_metadata(content) AS m FROM read_blob('test/images/photo.jpg'));
+----
+2026-12-25 18:50:25	Example	Camera One	35mm F2.8
+
+query IIII
+SELECT m.focal_length, m.f_number, m.exposure_time, m.iso FROM (SELECT image_metadata(content) AS m FROM read_blob('test/images/photo.jpg'));
+----
+35.0	2.8	0.004	200
+
+query III
+SELECT round(m.latitude, 4), round(m.longitude, 4), m.altitude FROM (SELECT image_metadata(content) AS m FROM read_blob('test/images/photo.jpg'));
+----
+43.6426	-79.3871	76.5
+
+query IIIII
+SELECT m.title, m.description, m.creator, m.copyright, m.keywords FROM (SELECT image_metadata(content) AS m FROM read_blob('test/images/photo.jpg'));
+----
+Tower at night	The tower & the lake	Ada, Grace	(c) Ada and Grace	[toronto, tower, night]
+
+# A photo without a mark: nothing is said about AI.
+query IIII
+SELECT m.ai_origin, m.ai_evidence, m.ai_system, m.has_c2pa FROM (SELECT image_metadata(content) AS m FROM read_blob('test/images/photo.jpg'));
+----
+NULL	NULL	NULL	false
+
+query II
+SELECT parse_filename(filename), image_ai_origin(content) FROM read_blob('test/images/*') ORDER BY 1;
+----
+banner.webp	NULL
+comfyui.png	edited
+cut-off.jpg	NULL
+edited.jpg	edited
+empty.jpg	NULL
+generated.png	generated
+loop.gif	NULL
+not-a-picture.txt	NULL
+phone.heic	NULL
+photo.jpg	NULL
+scan.tiff	NULL
+stable-diffusion.png	generated
+web.avif	edited
+
+# Other bytes and NULL give no record at all.
+query IIII
+SELECT image_metadata('words'::BLOB), image_metadata(''::BLOB), image_metadata(NULL), image_ai_origin(NULL);
+----
+NULL	NULL	NULL	NULL
+
+query II
+SELECT count(*), count(image_metadata(content)) FROM read_blob('test/images/*');
+----
+13	11
+
+# Pictures and other bytes side by side in one chunk, and more than one chunk.
+statement ok
+CREATE TABLE pictures AS
+SELECT i, CASE i % 4 WHEN 0 THEN content WHEN 1 THEN 'words'::BLOB WHEN 2 THEN NULL ELSE ''::BLOB END AS data
+FROM range(10000) t(i), read_blob('test/images/photo.jpg');
+
+query IIII
+SELECT count(*), count(m), count(m.title), sum(len(m.keywords)) FROM (SELECT image_metadata(data) AS m FROM pictures);
+----
+10000	2500	2500	7500
+
+query I
+SELECT bool_and((m IS NOT NULL) = (i % 4 = 0) AND (m.keywords[1] IS NOT DISTINCT FROM CASE WHEN i % 4 = 0 THEN 'toronto' END))
+FROM (SELECT i, image_metadata(data) AS m FROM pictures);
+----
+true
+
+# Only bytes are accepted: a path is a mistake worth an error.
+statement error
+SELECT image_metadata(42);
+----
+Binder Error
+
+query II
+SELECT function_name, categories FROM duckdb_functions() WHERE function_name LIKE '%image%' ORDER BY ALL;
+----
+image_ai_origin	[image]
+image_metadata	[image]
+read_image_metadata	[image]

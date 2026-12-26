@@ -1,0 +1,19 @@
+[workspace]
+members = ["crates/core", "crates/native", "crates/reader"]
+default-members = ["crates/native"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/alexadams6ix/duckdb-image-metadata"
+
+[workspace.dependencies]
+duckdb-neo = { version = "=0.20001.0", features = ["build-extension"] }
+image_metadata_core = { path = "crates/core" }
+image_metadata_reader = { path = "crates/reader" }
+
+[profile.release]
+lto = true
+strip = true

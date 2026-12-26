@@ -1,0 +1,104 @@
+# name: test/sql/read_image_metadata.test
+# description: read_image_metadata, one row for each file
+# group: [image_metadata]
+
+require image_metadata
+
+query IIIII
+SELECT parse_filename(filename), format, width, height, camera_model FROM read_image_metadata('test/images/*') ORDER BY ALL;
+----
+banner.webp	webp	1200	628	Camera One
+comfyui.png	png	768	512	NULL
+cut-off.jpg	jpeg	NULL	NULL	Camera One
+edited.jpg	jpeg	1600	900	NULL
+empty.jpg	NULL	NULL	NULL	NULL
+generated.png	png	1024	1024	NULL
+loop.gif	gif	320	240	NULL
+not-a-picture.txt	NULL	NULL	NULL	NULL
+phone.heic	heic	5712	4284	Camera One
+photo.jpg	jpeg	4032	3024	Camera One
+scan.tiff	tiff	2480	3508	Camera One
+stable-diffusion.png	png	1024	1024	NULL
+web.avif	avif	1920	1080	NULL
+
+query IIIII
+SELECT parse_filename(filename), ai_origin, ai_evidence, ai_system, has_c2pa
+FROM read_image_metadata('test/images/*') WHERE ai_origin IS NOT NULL ORDER BY ALL;
+----
+comfyui.png	edited	parameters	NULL	false
+edited.jpg	edited	c2pa	NULL	true
+generated.png	generated	iptc	Example Model 1	false
+stable-diffusion.png	generated	parameters	example_xl	false
+web.avif	edited	iptc	Example Model 1	false
+
+# Both ways of reading give the same record.
+query I
+SELECT count(*) FROM (
+  SELECT filename, unnest(image_metadata(content)) FROM read_blob('test/images/*.jpg') WHERE image_metadata(content) IS NOT NULL
+  EXCEPT
+  SELECT * FROM read_image_metadata('test/images/*.jpg')
+);
+----
+0
+
+# Columns in another order, and names alone.
+query II
+SELECT height, parse_filename(filename) FROM read_image_metadata('test/images/p*') ORDER BY ALL;
+----
+3024	photo.jpg
+4284	phone.heic
+
+query I
+SELECT count(*) FROM read_image_metadata('test/images/*');
+----
+13
+
+# A list of paths and patterns, in which a file may stand twice.
+query II
+SELECT parse_filename(filename), count(*) FROM read_image_metadata(['test/images/photo.jpg', 'test/images/*.jpg']) GROUP BY ALL ORDER BY ALL;
+----
+cut-off.jpg	1
+edited.jpg	1
+empty.jpg	1
+photo.jpg	2
+
+# Many files, read by many workers.
+query III
+SELECT count(*), sum(width), count(DISTINCT title)
+FROM read_image_metadata(list_transform(range(5000), lambda i: 'test/images/photo.jpg'));
+----
+5000	20160000	1
+
+query I
+SELECT count(*) FROM (FROM read_image_metadata(list_transform(range(5000), lambda i: 'test/images/photo.jpg')) LIMIT 7);
+----
+7
+
+statement error
+FROM read_image_metadata('test/images/nothing-*.jpg');
+----
+No files found that match the pattern "test/images/nothing-*.jpg"
+
+statement error
+FROM read_image_metadata(['test/images/photo.jpg', NULL]);
+----
+read_image_metadata cannot read a NULL path
+
+statement error
+FROM read_image_metadata(NULL);
+----
+read_image_metadata
+
+statement error
+FROM read_image_metadata(42);
+----
+read_image_metadata needs a path or a list of paths
+
+# The access rules of DuckDB hold here too.
+statement ok
+SET enable_external_access = false;
+
+statement error
+FROM read_image_metadata('test/images/photo.jpg');
+----
+Permission Error

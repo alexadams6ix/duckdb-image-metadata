@@ -1,0 +1,13 @@
+[package]
+name = "image_metadata_reader"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+miniz_oxide = { version = "0.9", features = ["with-alloc"] }
+roxmltree = "0.21"
+
+[dev-dependencies]
+miniz_oxide = { version = "0.9", features = ["with-alloc"] }
