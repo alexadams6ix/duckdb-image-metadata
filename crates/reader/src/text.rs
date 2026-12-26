@@ -9,9 +9,10 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<String> {
     })
 }
 
-/// Text without the blanks around it; `None` when nothing is left.
+/// Text without the blanks around it, up to the first zero; `None` when nothing is left.
 pub(crate) fn clean(text: &str) -> Option<String> {
-    let text = text.trim_matches(|letter: char| letter.is_whitespace() || letter == '\0');
+    let text = text.trim_start_matches(|letter: char| letter.is_whitespace() || letter == '\0');
+    let text = text.split('\0').next().unwrap_or_default().trim_end();
     (!text.is_empty()).then(|| text.to_owned())
 }
 
@@ -110,6 +111,7 @@ mod tests {
         assert_eq!(decode_utf16(&big).as_deref(), Some("Steps: 20, ü"));
         assert_eq!(decode_utf16(&little).as_deref(), Some("Steps: 20, ü"));
         assert_eq!(decode_utf16(&[]), None);
+        assert_eq!(decode_utf16(b"\0A\0B\0\0\0C").as_deref(), Some("AB"));
     }
 
     #[test]

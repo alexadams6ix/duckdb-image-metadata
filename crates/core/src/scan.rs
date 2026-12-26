@@ -22,11 +22,11 @@ use duckdb_neo::{
     types::{Any, List},
     vector::Unknown,
 };
-use image_metadata_reader::Source;
+use image_metadata_reader::{FIELDS, Source};
 
 use crate::{
     CATEGORY,
-    fields::{FIELDS, write_column},
+    fields::{column_type, write_column},
 };
 
 const NAME: &str = "read_image_metadata";
@@ -92,7 +92,7 @@ impl TableFunctionCallbacks for ReadImageMetadata {
 
         columns.add_result_column("filename", &String::logical_type(context)?)?;
         for field in FIELDS {
-            columns.add_result_column(field.name, &field.logical_type(context)?)?;
+            columns.add_result_column(field.name, &column_type(context, field)?)?;
         }
         columns.set_cardinality(paths.len(), true)?;
         columns.set_order(OrderPreservation::None)?;

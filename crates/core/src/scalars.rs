@@ -15,7 +15,7 @@ use image_metadata_reader::Metadata;
 
 use crate::{
     CATEGORY,
-    fields::{ai_origin, record_type, write_all, write_record},
+    fields::{record_type, write_all, write_record},
 };
 
 /// The notes of every picture in the first argument.
@@ -69,7 +69,7 @@ impl ScalarCallbacks for ImageAiOrigin {
         let mut output = output.cast::<String>()?;
         output.set_size(vectors.row_count()?)?;
         let rows = read_all(vectors)?;
-        write_all(&mut output.writer()?, &rows, ai_origin)
+        write_all(&mut output.writer()?, &rows, Metadata::ai_origin)
     }
 }
 

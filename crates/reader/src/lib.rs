@@ -10,6 +10,7 @@
 mod ai;
 mod bmff;
 mod cursor;
+mod fields;
 mod jpeg;
 mod metadata;
 mod png;
@@ -20,6 +21,7 @@ mod webp;
 mod xmp;
 
 pub use ai::{Ai, AiEvidence, AiOrigin};
+pub use fields::{FIELDS, Field, Value};
 pub use metadata::{Format, Metadata};
 pub use source::Source;
 

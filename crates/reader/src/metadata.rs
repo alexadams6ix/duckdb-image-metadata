@@ -68,6 +68,13 @@ pub struct Metadata {
     pub has_c2pa: bool,
 }
 
+impl Metadata {
+    /// `generated`, `edited` or nothing.
+    pub fn ai_origin(&self) -> Option<&'static str> {
+        self.ai.map(|ai| ai.origin.name())
+    }
+}
+
 /// What was found in a file, before it is put in order.
 #[derive(Default)]
 pub(crate) struct Notes {

@@ -1,5 +1,5 @@
-//! The one list of what a picture can say: names, SQL types and where each value comes from. The
-//! record of `image_metadata` and the columns of `read_image_metadata` are both made from it.
+//! Writes the fields of the reader into DuckDB: as the parts of the record that `image_metadata`
+//! gives, and as the columns of `read_image_metadata`.
 
 use std::borrow::Borrow;
 
@@ -11,81 +11,28 @@ use duckdb_neo::{
     types::{List, TimestampValue},
     vector::{ChildVector, Unknown, Vector, VectorWriter, WritableNativeElement},
 };
-use image_metadata_reader::Metadata;
+use image_metadata_reader::{FIELDS, Field, Metadata, Value};
 
 type Row = Option<Metadata>;
 
-enum Kind {
-    Flag(fn(&Metadata) -> bool),
-    Number(fn(&Metadata) -> Option<u32>),
-    Fraction(fn(&Metadata) -> Option<f64>),
-    Time(fn(&Metadata) -> Option<i64>),
-    Text(fn(&Metadata) -> Option<&str>),
-    Words(fn(&Metadata) -> &[String]),
-}
-
-pub struct Field {
-    pub name: &'static str,
-    kind: Kind,
-}
-
-const fn field(name: &'static str, kind: Kind) -> Field {
-    Field { name, kind }
-}
-
-pub const FIELDS: &[Field] = &[
-    field("format", Kind::Text(|picture| Some(picture.format.name()))),
-    field("width", Kind::Number(|picture| picture.width)),
-    field("height", Kind::Number(|picture| picture.height)),
-    field("orientation", Kind::Number(|picture| picture.orientation)),
-    field("taken_at", Kind::Time(|picture| picture.taken_at)),
-    field("camera_make", Kind::Text(|picture| picture.camera_make.as_deref())),
-    field("camera_model", Kind::Text(|picture| picture.camera_model.as_deref())),
-    field("lens_model", Kind::Text(|picture| picture.lens_model.as_deref())),
-    field("focal_length", Kind::Fraction(|picture| picture.focal_length)),
-    field("f_number", Kind::Fraction(|picture| picture.f_number)),
-    field("exposure_time", Kind::Fraction(|picture| picture.exposure_time)),
-    field("iso", Kind::Number(|picture| picture.iso)),
-    field("latitude", Kind::Fraction(|picture| picture.latitude)),
-    field("longitude", Kind::Fraction(|picture| picture.longitude)),
-    field("altitude", Kind::Fraction(|picture| picture.altitude)),
-    field("software", Kind::Text(|picture| picture.software.as_deref())),
-    field("title", Kind::Text(|picture| picture.title.as_deref())),
-    field("description", Kind::Text(|picture| picture.description.as_deref())),
-    field("creator", Kind::Text(|picture| picture.creator.as_deref())),
-    field("copyright", Kind::Text(|picture| picture.copyright.as_deref())),
-    field("keywords", Kind::Words(|picture| &picture.keywords)),
-    field("ai_origin", Kind::Text(ai_origin)),
-    field("ai_evidence", Kind::Text(|picture| picture.ai.map(|ai| ai.evidence.name()))),
-    field("ai_system", Kind::Text(|picture| picture.ai_system.as_deref())),
-    field("has_c2pa", Kind::Flag(|picture| picture.has_c2pa)),
-];
-
-/// `generated`, `edited` or nothing.
-pub fn ai_origin(picture: &Metadata) -> Option<&str> {
-    picture.ai.map(|ai| ai.origin.name())
-}
-
-impl Field {
-    pub fn logical_type<L: FFILink>(&self, link: &L) -> Result<LogicalType> {
-        LogicalType::from_text(link, self.sql_type())
+fn sql_type(field: &Field) -> &'static str {
+    match field.value {
+        Value::Flag(_) => "BOOLEAN",
+        Value::Number(_) => "UINTEGER",
+        Value::Fraction(_) => "DOUBLE",
+        Value::Time(_) => "TIMESTAMP",
+        Value::Text(_) => "VARCHAR",
+        Value::Words(_) => "VARCHAR[]",
     }
+}
 
-    fn sql_type(&self) -> &'static str {
-        match self.kind {
-            Kind::Flag(_) => "BOOLEAN",
-            Kind::Number(_) => "UINTEGER",
-            Kind::Fraction(_) => "DOUBLE",
-            Kind::Time(_) => "TIMESTAMP",
-            Kind::Text(_) => "VARCHAR",
-            Kind::Words(_) => "VARCHAR[]",
-        }
-    }
+pub fn column_type<L: FFILink>(link: &L, field: &Field) -> Result<LogicalType> {
+    LogicalType::from_text(link, sql_type(field))
 }
 
 /// All fields as one record.
 pub fn record_type<L: FFILink>(link: &L) -> Result<LogicalType> {
-    let fields: Vec<String> = FIELDS.iter().map(|field| format!("{} {}", field.name, field.sql_type())).collect();
+    let fields: Vec<String> = FIELDS.iter().map(|field| format!("{} {}", field.name, sql_type(field))).collect();
     LogicalType::from_text(link, &format!("STRUCT({})", fields.join(", ")))
 }
 
@@ -94,17 +41,17 @@ pub fn record_type<L: FFILink>(link: &L) -> Result<LogicalType> {
 macro_rules! write_field {
     ($vector:expr, $field:expr, $rows:expr) => {{
         let rows = $rows;
-        match $field.kind {
-            Kind::Flag(value) => {
+        match $field.value {
+            Value::Flag(value) => {
                 write_all(&mut $vector.cast::<bool>()?.writer()?, rows, |picture| Some(value(picture)))
             }
-            Kind::Number(value) => write_all(&mut $vector.cast::<u32>()?.writer()?, rows, value),
-            Kind::Fraction(value) => write_all(&mut $vector.cast::<f64>()?.writer()?, rows, value),
-            Kind::Time(value) => write_all(&mut $vector.cast::<TimestampValue>()?.writer()?, rows, |picture| {
+            Value::Number(value) => write_all(&mut $vector.cast::<u32>()?.writer()?, rows, value),
+            Value::Fraction(value) => write_all(&mut $vector.cast::<f64>()?.writer()?, rows, value),
+            Value::Time(value) => write_all(&mut $vector.cast::<TimestampValue>()?.writer()?, rows, |picture| {
                 value(picture).map(TimestampValue)
             }),
-            Kind::Text(value) => write_all(&mut $vector.cast::<String>()?.writer()?, rows, value),
-            Kind::Words(value) => {
+            Value::Text(value) => write_all(&mut $vector.cast::<String>()?.writer()?, rows, value),
+            Value::Words(value) => {
                 let mut vector = $vector.cast::<List<String>>()?;
                 vector.set_child_size(rows.iter().flatten().map(|picture| value(picture).len()).sum())?;
                 let mut writer = vector.list_writer()?;
