@@ -67,7 +67,7 @@ SELECT id, image_metadata(photo).width, image_ai_origin(photo) FROM products;
 | `format` | `VARCHAR` | the file itself: `jpeg`, `png`, `webp`, `heic`, `avif`, `tiff` or `gif` |
 | `width`, `height` | `UINTEGER` | the file itself, before the picture is turned |
 | `orientation` | `UINTEGER` | EXIF, 1 to 8: how to turn the picture before showing it |
-| `taken_at` | `TIMESTAMP` | EXIF, then XMP. The time on the clock of the camera, without a time zone |
+| `taken_at` | `TIMESTAMP` | EXIF, then XMP. The time on the clock of the camera, without a time zone. A date alone becomes midnight |
 | `camera_make`, `camera_model`, `lens_model` | `VARCHAR` | EXIF, then XMP |
 | `focal_length` | `DOUBLE` | EXIF, in millimetres |
 | `f_number` | `DOUBLE` | EXIF |
@@ -80,7 +80,7 @@ SELECT id, image_metadata(photo).width, image_ai_origin(photo) FROM products;
 | `keywords` | `VARCHAR[]` | XMP |
 | `ai_origin` | `VARCHAR` | see below |
 | `ai_evidence` | `VARCHAR` | see below |
-| `ai_system` | `VARCHAR` | the model or program, where the mark names it |
+| `ai_system` | `VARCHAR` | the AI model or program, where the file names one |
 | `has_c2pa` | `BOOLEAN` | whether the file carries Content Credentials |
 
 ## The AI columns

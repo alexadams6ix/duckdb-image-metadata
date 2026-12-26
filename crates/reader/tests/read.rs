@@ -63,7 +63,8 @@ fn reads_the_same_notes_from_every_format() {
         assert_eq!(picture.copyright.as_deref(), Some("(c) Ada and Grace"), "{format:?}");
         assert_eq!(picture.keywords, ["toronto", "tower", "night"], "{format:?}");
         let ai = picture.ai.expect("a mark");
-        assert_eq!((ai.origin, ai.evidence, ai.system), (AiOrigin::Generated, AiEvidence::C2pa, None), "{format:?}");
+        assert_eq!((ai.origin, ai.evidence), (AiOrigin::Generated, AiEvidence::C2pa), "{format:?}");
+        assert_eq!(picture.ai_system, None, "{format:?}");
         assert!(picture.has_c2pa, "{format:?}");
     }
 }
@@ -145,8 +146,10 @@ fn reads_the_marks_of_ai() {
     let label = "<TC260:AIGC>{\"Label\":\"1\",\"ContentProducer\":\"x\"}</TC260:AIGC>";
     assert_eq!(ai(&jpeg(8, 8, &[xmp_segment(&xmp(label))])), Some((AiOrigin::Generated, AiEvidence::Aigc)));
 
-    assert_eq!(metadata(&png(png_xmp(&generated))).ai.unwrap().system.as_deref(), Some("Example Model 1"));
-    assert_eq!(metadata(&png(png_text("parameters", SETTINGS))).ai.unwrap().system.as_deref(), Some("example_xl"));
+    assert_eq!(metadata(&png(png_xmp(&generated))).ai_system.as_deref(), Some("Example Model 1"));
+    // The name of a system is a note of its own, not a mark.
+    assert_eq!(metadata(&png(png_xmp(&iptc_mark("softwareImage")))).ai_system.as_deref(), Some("Example Model 1"));
+    assert_eq!(metadata(&png(png_text("parameters", SETTINGS))).ai_system.as_deref(), Some("example_xl"));
 }
 
 #[test]

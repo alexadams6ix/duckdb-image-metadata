@@ -62,6 +62,8 @@ pub struct Metadata {
     pub copyright: Option<String>,
     pub keywords: Vec<String>,
     pub ai: Option<Ai>,
+    /// The AI model or program, where the file names one.
+    pub ai_system: Option<String>,
     /// The file carries Content Credentials (C2PA). Their signature is not checked.
     pub has_c2pa: bool,
 }
@@ -100,27 +102,27 @@ impl Notes {
         let word = |key: &str| self.words.iter().find(|(name, _)| name == key).map(|(_, words)| words.clone());
 
         let has_c2pa = !self.c2pa.is_empty() || exif.c2pa.is_some();
+        let mut model = None;
         let ai = ai::from_c2pa(&self.c2pa)
             .or_else(|| ai::from_c2pa(exif.c2pa.as_deref()?))
-            .map(|origin| (origin, AiEvidence::C2pa, None))
+            .map(|origin| (origin, AiEvidence::C2pa))
             .or_else(|| {
                 let source_types = all(xmp::IPTC, "DigitalSourceType");
-                let origin = ai::from_source_types(source_types.iter().map(String::as_str))?;
-                Some((origin, AiEvidence::Iptc, None))
+                Some((ai::from_source_types(source_types.iter().map(String::as_str))?, AiEvidence::Iptc))
             })
             .or_else(|| {
                 let settings = [word("parameters"), exif.comment.clone()];
-                let (origin, model) = settings.iter().flatten().find_map(|settings| ai::from_parameters(settings))?;
-                Some((origin, AiEvidence::Parameters, model))
+                let (origin, name) = settings.iter().flatten().find_map(|settings| ai::from_parameters(settings))?;
+                model = name;
+                Some((origin, AiEvidence::Parameters))
             })
-            .or_else(|| Some((ai::from_workflow(&word("prompt")?)?, AiEvidence::Parameters, None)))
+            .or_else(|| Some((ai::from_workflow(&word("prompt")?)?, AiEvidence::Parameters)))
             .or_else(|| {
                 let comment = exif.comment.clone().filter(|comment| comment.contains("AIGC"));
                 let labels = [one(xmp::AIGC, "AIGC"), word("AIGC"), comment];
-                let origin = labels.iter().flatten().find_map(|label| ai::from_aigc(label))?;
-                Some((origin, AiEvidence::Aigc, None))
+                Some((labels.iter().flatten().find_map(|label| ai::from_aigc(label))?, AiEvidence::Aigc))
             })
-            .map(|(origin, evidence, model)| Ai { origin, evidence, system: one(xmp::IPTC, "AISystemUsed").or(model) });
+            .map(|(origin, evidence)| Ai { origin, evidence });
 
         let mut keywords: Vec<String> = Vec::new();
         for keyword in all(xmp::DC, "subject") {
@@ -167,6 +169,7 @@ impl Notes {
             copyright: one(xmp::DC, "rights").or(exif.copyright.take()).or_else(|| word("Copyright")),
             keywords,
             ai,
+            ai_system: one(xmp::IPTC, "AISystemUsed").or(model),
             has_c2pa,
         }
     }

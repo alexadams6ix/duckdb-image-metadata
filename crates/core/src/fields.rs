@@ -56,14 +56,14 @@ pub const FIELDS: &[Field] = &[
     field("copyright", Kind::Text(|picture| picture.copyright.as_deref())),
     field("keywords", Kind::Words(|picture| &picture.keywords)),
     field("ai_origin", Kind::Text(ai_origin)),
-    field("ai_evidence", Kind::Text(|picture| picture.ai.as_ref().map(|ai| ai.evidence.name()))),
-    field("ai_system", Kind::Text(|picture| picture.ai.as_ref()?.system.as_deref())),
+    field("ai_evidence", Kind::Text(|picture| picture.ai.map(|ai| ai.evidence.name()))),
+    field("ai_system", Kind::Text(|picture| picture.ai_system.as_deref())),
     field("has_c2pa", Kind::Flag(|picture| picture.has_c2pa)),
 ];
 
 /// `generated`, `edited` or nothing.
 pub fn ai_origin(picture: &Metadata) -> Option<&str> {
-    picture.ai.as_ref().map(|ai| ai.origin.name())
+    picture.ai.map(|ai| ai.origin.name())
 }
 
 impl Field {

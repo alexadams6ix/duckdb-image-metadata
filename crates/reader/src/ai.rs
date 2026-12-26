@@ -45,12 +45,10 @@ impl AiEvidence {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ai {
     pub origin: AiOrigin,
     pub evidence: AiEvidence,
-    /// The model or program, where the mark names it.
-    pub system: Option<String>,
 }
 
 /// The words of <https://cv.iptc.org/newscodes/digitalsourcetype/>, as links or on their own.
