@@ -72,8 +72,9 @@ pub(crate) fn scan<S: Source>(file: &mut Reader<S>) -> Result<Exif, S::Error> {
 
     if let Some(offset) = tiff.number(&main, 0x8769)? {
         let photo = tiff.directory(offset)?;
-        let taken_at = tiff.text(&photo, 0x9003)?.or(tiff.text(&photo, 0x9004)?);
-        exif.taken_at = taken_at.as_deref().and_then(text::timestamp);
+        // A camera without a clock fills the first with zeros.
+        let times = [tiff.text(&photo, 0x9003)?, tiff.text(&photo, 0x9004)?];
+        exif.taken_at = times.iter().flatten().find_map(|time| text::timestamp(time));
         exif.exposure_time = tiff.fraction(&photo, 0x829A)?;
         exif.f_number = tiff.fraction(&photo, 0x829D)?.filter(|value| *value > 0.0);
         exif.iso = tiff.number(&photo, 0x8827)?.filter(|value| *value > 0);
@@ -84,15 +85,15 @@ pub(crate) fn scan<S: Source>(file: &mut Reader<S>) -> Result<Exif, S::Error> {
 
     if let Some(offset) = tiff.number(&main, 0x8825)? {
         let place = tiff.directory(offset)?;
-        exif.latitude = tiff.degrees(&place, 2, 1, b'S', 90.0)?;
-        exif.longitude = tiff.degrees(&place, 4, 3, b'W', 180.0)?;
+        exif.latitude = tiff.degrees(&place, 2, 1, *b"NS", 90.0)?;
+        exif.longitude = tiff.degrees(&place, 4, 3, *b"EW", 180.0)?;
         // Half a position is no position.
         if exif.latitude.is_none() || exif.longitude.is_none() {
             (exif.latitude, exif.longitude) = (None, None);
         }
         let below_the_sea = tiff.number(&place, 5)?.is_some_and(|side| side % 2 == 1);
         let altitude = tiff.fraction(&place, 6)?;
-        exif.altitude = altitude.map(|metres| if below_the_sea { -metres } else { metres });
+        exif.altitude = altitude.map(|metres| if below_the_sea { -metres.abs() } else { metres });
     }
     Ok(exif)
 }
@@ -220,11 +221,13 @@ impl<S: Source> Tiff<'_, S> {
         directory: &[Entry],
         tag: u32,
         side_tag: u32,
-        negative: u8,
+        [positive, negative]: [u8; 2],
         most: f64,
     ) -> Result<Option<f64>, S::Error> {
         let parts = self.fractions(directory, tag)?;
-        let side = self.data(directory, side_tag)?.and_then(|(_, side)| side.first().copied());
+        // A phone without a position writes zeros and leaves the side empty.
+        let side = self.data(directory, side_tag)?.and_then(|(_, side)| side.first().map(u8::to_ascii_uppercase));
+        let side = side.filter(|side| [positive, negative].contains(side));
         // A part that is not there is zero. One that is unknown is not: without its minutes a
         // place is another place. Only the seconds are small enough to do without.
         let part = |index: usize| parts.get(index).copied().unwrap_or(Some(0.0));
@@ -232,15 +235,16 @@ impl<S: Source> Tiff<'_, S> {
             return Ok(None);
         };
         let value = degrees + minutes / 60.0 + part(2).unwrap_or(0.0) / 3600.0;
-        let value = if side.to_ascii_uppercase() == negative { -value } else { value };
-        Ok((value.abs() <= most).then_some(value))
+        // The side says it all: a number below zero would be a second opinion.
+        let value = if side == negative { -value } else { value };
+        Ok((*degrees >= 0.0 && value.abs() <= most).then_some(value))
     }
 
     /// The comment of the person or program that wrote the file; its first 8 bytes name the letters.
     fn comment(&mut self, directory: &[Entry]) -> Result<Option<String>, S::Error> {
         let data = self.data(directory, 0x9286)?.map(|(_, data)| data).unwrap_or_default();
         Ok(match data.split_at_checked(8) {
-            Some((b"UNICODE\0", words)) => text::decode_utf16(words),
+            Some((b"UNICODE\0", words)) => text::decode_utf16(words, self.little),
             Some((_, words)) => text::decode(words),
             None => None,
         })

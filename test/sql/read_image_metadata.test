@@ -85,6 +85,36 @@ FROM read_image_metadata(['test/images/photo.jpg', NULL]);
 read_image_metadata cannot read a NULL path
 
 statement error
+FROM read_image_metadata(NULL::VARCHAR[]);
+----
+read_image_metadata cannot read a NULL path
+
+query I
+SELECT count(*) FROM read_image_metadata([]::VARCHAR[]);
+----
+0
+
+# A prepared statement looks for the files each time it runs.
+statement ok
+PREPARE pictures AS SELECT count(*) FROM read_image_metadata('__TEST_DIR__/later-*.csv');
+
+statement ok
+COPY (SELECT 1) TO '__TEST_DIR__/later-1.csv';
+
+query I
+EXECUTE pictures;
+----
+1
+
+statement ok
+COPY (SELECT 1) TO '__TEST_DIR__/later-2.csv';
+
+query I
+EXECUTE pictures;
+----
+2
+
+statement error
 FROM read_image_metadata(NULL);
 ----
 read_image_metadata

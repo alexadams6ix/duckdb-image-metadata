@@ -1,3 +1,5 @@
+use std::cmp::Ordering;
+
 /// Text from a file: UTF-8 where it is valid, Latin-1 otherwise, up to the first zero byte.
 /// Blank text counts as missing.
 pub(crate) fn decode(bytes: &[u8]) -> Option<String> {
@@ -16,13 +18,18 @@ pub(crate) fn clean(text: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
 }
 
-/// UTF-16 without a byte order mark is read in the order that gives plain letters.
-pub(crate) fn decode_utf16(bytes: &[u8]) -> Option<String> {
+/// UTF-16 without a byte order mark is read in the order that gives plain letters, and in that of
+/// the file around it where there are none, as in Japanese.
+pub(crate) fn decode_utf16(bytes: &[u8], little: bool) -> Option<String> {
     let zeros = |start: usize| bytes.iter().skip(start).step_by(2).filter(|byte| **byte == 0).count();
     let little = match bytes {
         [0xFF, 0xFE, ..] => true,
         [0xFE, 0xFF, ..] => false,
-        _ => zeros(1) > zeros(0),
+        _ => match zeros(1).cmp(&zeros(0)) {
+            Ordering::Greater => true,
+            Ordering::Less => false,
+            Ordering::Equal => little,
+        },
     };
     let units = bytes.as_chunks().0.iter().map(|pair| match little {
         true => u16::from_le_bytes(*pair),
@@ -43,7 +50,7 @@ pub(crate) fn timestamp(text: &str) -> Option<i64> {
             break;
         }
         if index > 0 {
-            rest = rest.strip_prefix([':', '-', ' ', 'T'])?;
+            rest = rest.strip_prefix([':', '-', ' ', 'T', 't'])?;
         }
         let digits = rest.get(..width).filter(|digits| digits.bytes().all(|byte| byte.is_ascii_digit()))?;
         numbers[index] = digits.parse().ok()?;
@@ -108,10 +115,12 @@ mod tests {
     fn reads_both_orders_of_utf16() {
         let big: Vec<u8> = "Steps: 20, ü".encode_utf16().flat_map(u16::to_be_bytes).collect();
         let little: Vec<u8> = "Steps: 20, ü".encode_utf16().flat_map(u16::to_le_bytes).collect();
-        assert_eq!(decode_utf16(&big).as_deref(), Some("Steps: 20, ü"));
-        assert_eq!(decode_utf16(&little).as_deref(), Some("Steps: 20, ü"));
-        assert_eq!(decode_utf16(&[]), None);
-        assert_eq!(decode_utf16(b"\0A\0B\0\0\0C").as_deref(), Some("AB"));
+        assert_eq!(decode_utf16(&big, true).as_deref(), Some("Steps: 20, ü"));
+        assert_eq!(decode_utf16(&little, false).as_deref(), Some("Steps: 20, ü"));
+        assert_eq!(decode_utf16(&[], false), None);
+        assert_eq!(decode_utf16(b"\0A\0B\0\0\0C", true).as_deref(), Some("AB"));
+        let japanese: Vec<u8> = "日本語".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(decode_utf16(&japanese, true).as_deref(), Some("日本語"));
     }
 
     #[test]

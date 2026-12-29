@@ -1,6 +1,8 @@
 use std::convert::Infallible;
 
-/// Blocks of notes above this size are skipped; real ones stay far below it.
+use miniz_oxide::inflate::decompress_to_vec_zlib_with_limit;
+
+/// All notes of a file together may take this much; those of real files stay far below it.
 pub(crate) const MAX_BLOCK: u64 = 16 * 1024 * 1024;
 
 /// Where the bytes of a picture come from: memory, a disk or a bucket.
@@ -39,11 +41,13 @@ pub(crate) struct Reader<S> {
     source: S,
     window: Vec<u8>,
     start: u64,
+    /// What is left of [`MAX_BLOCK`].
+    room: u64,
 }
 
 impl<S: Source> Reader<S> {
     pub fn new(source: S) -> Self {
-        Self { source, window: Vec::new(), start: 0 }
+        Self { source, window: Vec::new(), start: 0, room: MAX_BLOCK }
     }
 
     pub fn size(&self) -> u64 {
@@ -72,20 +76,32 @@ impl<S: Source> Reader<S> {
     /// Whether `expected` stands at `position`. Fetches nothing else, for looks far ahead.
     pub fn has(&mut self, position: u64, expected: &[u8; 8]) -> Result<bool, S::Error> {
         let mut found = [0; 8];
-        if position.checked_add(8).is_none_or(|end| end > self.source.size()) {
+        let Some(end) = position.checked_add(8).filter(|end| *end <= self.source.size()) else {
             return Ok(false);
+        };
+        if position >= self.start && end <= self.start + self.window.len() as u64 {
+            return Ok(self.bytes(position, 8)? == Some(expected));
         }
         self.source.read_exact_at(position, &mut found)?;
         Ok(found == *expected)
     }
 
     /// A block of notes, or what is left of it when the file is cut off; `None` when that is
-    /// nothing, or more than [`MAX_BLOCK`].
+    /// nothing, or more than there is room for.
     pub fn block(&mut self, position: u64, len: u64) -> Result<Option<Vec<u8>>, S::Error> {
         let len = len.min(self.source.size().saturating_sub(position));
-        if len == 0 || len > MAX_BLOCK {
+        if len == 0 || len > self.room {
             return Ok(None);
         }
+        self.room -= len;
         Ok(self.bytes(position, len as usize)?.map(<[u8]>::to_vec))
+    }
+
+    /// The words of a packed note. A small one can unpack to a very large one, and a file can hold
+    /// many of them: one that is too long costs half of the room, as the work was done all the same.
+    pub fn unpack(&mut self, packed: &[u8]) -> Option<Vec<u8>> {
+        let words = decompress_to_vec_zlib_with_limit(packed, self.room as usize).ok();
+        self.room = words.as_ref().map_or(self.room / 2, |words| self.room - words.len() as u64);
+        words
     }
 }

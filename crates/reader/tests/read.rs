@@ -112,6 +112,16 @@ fn reads_a_place_only_when_it_is_known() {
     assert_eq!(latitude(vec![(0, 0), (0, 0), (0, 0)], "N"), None);
     assert_eq!(latitude(vec![(91, 1), (0, 1), (0, 1)], "N"), None);
     assert_eq!(latitude(vec![], "N"), None);
+    // Zeros and no side are what a phone without a position writes.
+    assert_eq!(latitude(vec![(0, 1), (0, 1), (0, 1)], ""), None);
+    assert_eq!(latitude(vec![(0, 1), (0, 1), (0, 1)], "N"), Some(0.0));
+}
+
+#[test]
+fn takes_the_second_time_when_the_first_is_empty() {
+    let times = vec![(0x9003, Value::Text("0000:00:00 00:00:00")), (0x9004, Value::Text("2026:12:25 18:50:25"))];
+    let file = tiff(vec![(0x8769, Value::Directory(times))]);
+    assert_eq!(metadata(&file).taken_at, Some(1_798_224_625_000_000));
 }
 
 #[test]
@@ -143,6 +153,9 @@ fn reads_the_marks_of_ai() {
     assert_eq!(ai(&png(png_text("prompt", STEPS))), Some((AiOrigin::Edited, AiEvidence::Parameters)));
     assert_eq!(ai(&png(png_text("prompt", "a red fox"))), None);
     assert_eq!(ai(&png(png_text("AIGC", r#"{"Label":"1"}"#))), Some((AiOrigin::Generated, AiEvidence::Aigc)));
+    let listed = xmp("<Iptc4xmpExt:DigitalSourceType><rdf:Bag><rdf:li rdf:resource=\"http://cv.iptc.org/newscodes/\
+                      digitalsourcetype/trainedAlgorithmicMedia\"/></rdf:Bag></Iptc4xmpExt:DigitalSourceType>");
+    assert_eq!(ai(&png(png_xmp(&listed))), Some((AiOrigin::Generated, AiEvidence::Iptc)));
     let label = "<TC260:AIGC>{\"Label\":\"1\",\"ContentProducer\":\"x\"}</TC260:AIGC>";
     assert_eq!(ai(&jpeg(8, 8, &[xmp_segment(&xmp(label))])), Some((AiOrigin::Generated, AiEvidence::Aigc)));
 
@@ -205,6 +218,29 @@ fn reads_xmp_in_utf16() {
 }
 
 #[test]
+fn knows_content_credentials_from_other_boxes() {
+    let other = [&b"\0\0\0\x28jumb\0\0\0\x20jumd"[..], b"json\0\x11\0\x10\x80\0\0\xAA\0\x38\x9B\x71\x03map\0"].concat();
+    let mut segments = credential_segments(&other, 60);
+    assert!(!metadata(&jpeg(8, 8, &segments)).has_c2pa);
+    // Both in one file, each with a number of its own.
+    let mut mark = credential_segments(&credentials(&["trainedAlgorithmicMedia"]), 60);
+    mark.iter_mut().for_each(|(_, piece)| piece[3] = 2);
+    segments.extend(mark);
+    let picture = metadata(&jpeg(8, 8, &segments));
+    assert!(picture.has_c2pa);
+    assert_eq!(picture.ai.map(|ai| ai.evidence), Some(AiEvidence::C2pa));
+}
+
+#[test]
+fn never_reads_past_the_end_of_a_box() {
+    // The id of Content Credentials begins in a box of 16 bytes and goes on behind it.
+    let mut file = heif(b"heic", 8, 8, None, None, &[]);
+    file.extend(b"\0\0\0\x10uuid\xD8\xFE\xC3\xD6\x1B\x0E\x48\x3C\x92\x97\x58\x28\x87\x7E\xC4\x81");
+    file.extend(credentials(&["trainedAlgorithmicMedia"]));
+    assert!(!metadata(&file).has_c2pa);
+}
+
+#[test]
 fn never_fails_on_damaged_files() {
     for (_, file) in all() {
         for end in 0..file.len() {
@@ -234,8 +270,40 @@ fn never_fails_on_hostile_xmp() {
 #[test]
 fn does_not_unpack_without_a_limit() {
     let packed = miniz_oxide::deflate::compress_to_vec_zlib(&vec![b' '; 64 * 1024 * 1024], 6);
-    let file = png(8, 8, &[(b"zTXt", [b"Title\0\0", &packed[..]].concat())]);
-    assert_eq!(metadata(&file).title, None);
+    let title = || (b"zTXt", [b"Title\0\0", &packed[..]].concat());
+    assert_eq!(metadata(&png(8, 8, &[title()])).title, None);
+
+    // Two hundred of them are not much slower than one, and leave no room for what follows.
+    let start = std::time::Instant::now();
+    let mut chunks: Vec<_> = (0..200).map(|_| title()).collect();
+    chunks.push(png_raw_profile("xmp", &words()));
+    assert_eq!(metadata(&png(8, 8, &chunks)).title, None);
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+}
+
+#[test]
+fn takes_no_more_than_its_share_of_memory() {
+    // An item of 65,535 pieces that all name the same 65,535 bytes: 4 GB out of 130 KB.
+    let pieces = [&[0xFF, 0xFF][..]; 65_535].concat();
+    for method in [0, 1] {
+        let place = [&[1, 0, 0, 0, 0x02, 0, 0, 1, 0, 1, 0, method, 0, 0, 0xFF, 0xFF][..], &pieces].concat();
+        let entry = boxed(b"infe", &[&[2, 0, 0, 0, 0, 1, 0, 0][..], b"Exif\0"].concat());
+        let items = boxed(b"iinf", &[&[0, 0, 0, 0, 0, 1][..], &entry].concat());
+        let meta = [&[0; 4][..], &items, &boxed(b"idat", &[7; 65_535]), &boxed(b"iloc", &place)].concat();
+        let file = [boxed(b"ftyp", b"heic\0\0\0\0mif1"), boxed(b"meta", &meta)].concat();
+        let start = std::time::Instant::now();
+        assert_eq!(metadata(&file).camera_model, None);
+        assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
+    }
+}
+
+#[test]
+fn reads_many_keywords_in_good_time() {
+    let items: String = (0..120_000).map(|number| format!("<rdf:li>{number}</rdf:li>")).collect();
+    let file = png(8, 8, &[png_xmp(&xmp(&format!("<dc:subject><rdf:Bag>{items}</rdf:Bag></dc:subject>")))]);
+    let start = std::time::Instant::now();
+    assert_eq!(metadata(&file).keywords.len(), 120_000);
+    assert!(start.elapsed().as_secs() < 3, "{:?}", start.elapsed());
 }
 
 /// Counts the reads and the bytes they fetch.

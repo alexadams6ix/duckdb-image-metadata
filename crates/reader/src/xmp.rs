@@ -23,7 +23,7 @@ const MAX_NODES: u32 = 500_000;
 pub(crate) fn decode(packet: &[u8]) -> String {
     match packet {
         [0xFE, 0xFF, ..] | [0xFF, 0xFE, ..] | [0, b'<', ..] | [b'<', 0, ..] => {
-            text::decode_utf16(packet).unwrap_or_default()
+            text::decode_utf16(packet, false).unwrap_or_default()
         }
         _ => String::from_utf8_lossy(packet).into_owned(),
     }
@@ -51,7 +51,9 @@ impl<'a> Xmp<'a> {
             for property in description.children().filter(|child| child.has_tag_name((space, name))) {
                 let entries = property.descendants().filter(|node| node.has_tag_name((RDF, "li")));
                 let listed = values.len();
-                values.extend(entries.filter_map(|entry| entry.text().and_then(text::clean)));
+                let value =
+                    |entry: Node<'_, 'a>| entry.attribute((RDF, "resource")).or(entry.text()).and_then(text::clean);
+                values.extend(entries.filter_map(value));
                 if values.len() == listed {
                     let value = property.attribute((RDF, "resource")).or(property.text());
                     values.extend(value.and_then(text::clean));

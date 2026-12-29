@@ -6,7 +6,7 @@ use std::ops::Range;
 use crate::{
     cursor::Cursor,
     metadata::{Format, Notes},
-    source::{Reader, Source},
+    source::{MAX_BLOCK, Reader, Source},
     tiff,
 };
 
@@ -39,9 +39,8 @@ pub(crate) fn scan<S: Source>(file: &mut Reader<S>, notes: &mut Notes) -> Result
                 items = block.and_then(|block| Items::parse(&block));
             }
             b"uuid" => {
-                let id = file.bytes(body.start, C2PA.len())?;
-                if id == Some(&C2PA) {
-                    let start = body.start + C2PA.len() as u64;
+                let start = body.start + C2PA.len() as u64;
+                if start < body.end && file.bytes(body.start, C2PA.len())? == Some(&C2PA) {
                     notes.c2pa.extend(file.block(start, body.end - start)?.unwrap_or_default());
                 }
             }
@@ -195,8 +194,13 @@ fn item_place(body: &[u8], wanted: u32, inside: &[u8]) -> Option<Place> {
         let method = if version == 0 { 0 } else { body.u16()? & 0xF };
         body.u16()?;
         let base = body.number(base_size)?;
+        let pieces = body.u16()?;
+        if id != wanted {
+            body.take(usize::from(pieces) * (index_size + offset_size + length_size))?;
+            continue;
+        }
         let mut place = Place::default();
-        for _ in 0..body.u16()? {
+        for _ in 0..pieces {
             body.number(index_size)?;
             let start = base.checked_add(body.number(offset_size)?)?;
             let end = start.checked_add(body.number(length_size)?)?;
@@ -205,10 +209,12 @@ fn item_place(body: &[u8], wanted: u32, inside: &[u8]) -> Option<Place> {
                 1 => place.inside.extend(inside.get(start as usize..end as usize)?),
                 _ => return None,
             }
+            // Every piece can name the same bytes again.
+            if place.inside.len() as u64 > MAX_BLOCK {
+                return None;
+            }
         }
-        if id == wanted {
-            return Some(place);
-        }
+        return Some(place);
     }
     None
 }

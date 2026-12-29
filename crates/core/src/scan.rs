@@ -56,13 +56,18 @@ impl Source for PictureFile {
     }
 }
 
+struct Files {
+    paths: Vec<String>,
+    /// The next file nobody has taken yet.
+    next: AtomicUsize,
+}
+
 struct ReadImageMetadata;
 
 impl TableFunctionCallbacks for ReadImageMetadata {
-    /// The files to read.
+    /// The patterns. A prepared statement keeps them, so the files are looked up anew each time.
     type BindData = Vec<String>;
-    /// The next file nobody has taken yet.
-    type GlobalState = AtomicUsize;
+    type GlobalState = Files;
     type LocalState = ();
 
     fn bind(
@@ -74,45 +79,48 @@ impl TableFunctionCallbacks for ReadImageMetadata {
         let path = arguments.arg(0)?;
         let patterns = match path.logical_type()?.id()? {
             LogicalTypeID::Varchar => vec![path.resolved_value::<String>()?.flatten()],
-            LogicalTypeID::List => path.resolved_value::<List<String>>()?.flatten().unwrap_or_default().0,
+            LogicalTypeID::List => match path.resolved_value::<List<String>>()?.flatten() {
+                Some(paths) => paths.0,
+                None => vec![None],
+            },
             _ => return Err(Error::invalid_input(format!("{NAME} needs a path or a list of paths"))),
         };
 
+        let patterns: Option<Vec<String>> = patterns.into_iter().collect();
+        let patterns = patterns.ok_or_else(|| Error::invalid_input(format!("{NAME} cannot read a NULL path")))?;
+
+        columns.add_result_column("filename", &String::logical_type(context)?)?;
+        for field in FIELDS {
+            columns.add_result_column(field.name, &column_type(context, field)?)?;
+        }
+        columns.set_order(OrderPreservation::None)?;
+        Ok(patterns)
+    }
+
+    fn init_global_state(
+        &self,
+        context: &Context,
+        patterns: &Self::BindData,
+        _columns: InitColumnData<'_>,
+    ) -> Result<Option<Self::GlobalState>> {
         let files = FileSystem::new(context)?;
         let mut paths = Vec::new();
         for pattern in patterns {
-            let pattern = pattern.ok_or_else(|| Error::invalid_input(format!("{NAME} cannot read a NULL path")))?;
-            let mut found = files.glob(&pattern)?;
+            let mut found = files.glob(pattern)?;
             if found.is_empty() {
                 return Err(Error::invalid_input(format!("No files found that match the pattern \"{pattern}\"")));
             }
             found.sort();
             paths.extend(found);
         }
-
-        columns.add_result_column("filename", &String::logical_type(context)?)?;
-        for field in FIELDS {
-            columns.add_result_column(field.name, &column_type(context, field)?)?;
-        }
-        columns.set_cardinality(paths.len(), true)?;
-        columns.set_order(OrderPreservation::None)?;
-        Ok(paths)
-    }
-
-    fn init_global_state(
-        &self,
-        _context: &Context,
-        _paths: &Self::BindData,
-        _columns: InitColumnData<'_>,
-    ) -> Result<Option<Self::GlobalState>> {
-        Ok(Some(AtomicUsize::new(0)))
+        Ok(Some(Files { paths, next: AtomicUsize::new(0) }))
     }
 
     fn init_local_state(
         &self,
         _context: &Context,
-        _paths: &Self::BindData,
-        _next: Option<&Self::GlobalState>,
+        _patterns: &Self::BindData,
+        _files: Option<&Self::GlobalState>,
         _columns: InitColumnData<'_>,
     ) -> Result<Option<Self::LocalState>> {
         Ok(None)
@@ -121,33 +129,36 @@ impl TableFunctionCallbacks for ReadImageMetadata {
     fn max_threads(
         &self,
         _context: &Context,
-        paths: &Self::BindData,
-        _next: Option<&Self::GlobalState>,
+        _patterns: &Self::BindData,
+        files: Option<&Self::GlobalState>,
         _columns: InitColumnData<'_>,
     ) -> Result<Option<NonZeroUsize>> {
-        Ok(NonZeroUsize::new(paths.len().div_ceil(FILES_AT_ONCE)))
+        Ok(files.and_then(|files| NonZeroUsize::new(files.paths.len().div_ceil(FILES_AT_ONCE))))
     }
 
     fn progress(
         &self,
         _context: &Context,
-        paths: &Self::BindData,
-        next: Option<&Self::GlobalState>,
+        _patterns: &Self::BindData,
+        files: Option<&Self::GlobalState>,
     ) -> Result<Option<f64>> {
-        let taken = next.map(|next| next.load(Ordering::Relaxed).min(paths.len()));
-        Ok(taken.map(|taken| taken as f64 / paths.len().max(1) as f64))
+        Ok(files.map(|files| {
+            let all = files.paths.len();
+            files.next.load(Ordering::Relaxed).min(all) as f64 / all.max(1) as f64
+        }))
     }
 
     fn exec(
         &self,
         context: &Context,
-        paths: &Self::BindData,
+        _patterns: &Self::BindData,
         _local_state: Option<&mut Self::LocalState>,
-        next: Option<&Self::GlobalState>,
+        files: Option<&Self::GlobalState>,
         output: &mut DataChunk,
         columns: ExecColumnInfo<'_>,
     ) -> Result<()> {
-        let next = next.ok_or_else(|| Error::internal(format!("{NAME}: the shared state is missing")))?;
+        let Files { paths, next } =
+            files.ok_or_else(|| Error::internal(format!("{NAME}: the shared state is missing")))?;
         let start = next.fetch_add(FILES_AT_ONCE, Ordering::Relaxed).min(paths.len());
         let paths = &paths[start..(start + FILES_AT_ONCE).min(paths.len())];
 

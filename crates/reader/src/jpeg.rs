@@ -11,6 +11,9 @@ const MORE_XMP: &[u8] = b"http://ns.adobe.com/xmp/extension/\0";
 /// Length and kind of a box; repeated in every segment the box is spread over.
 const BOX_HEADER: usize = 8;
 
+/// The kind of box that holds Content Credentials. It stands in the first box inside, behind the two headers.
+const C2PA: &[u8; 16] = b"c2pa\x00\x11\x00\x10\x80\x00\x00\xAA\x00\x38\x9B\x71";
+
 pub(crate) fn scan<S: Source>(file: &mut Reader<S>, notes: &mut Notes) -> Result<(), S::Error> {
     let mut more_xmp = Vec::new();
     let mut boxes = Vec::new();
@@ -69,6 +72,10 @@ pub(crate) fn scan<S: Source>(file: &mut Reader<S>, notes: &mut Notes) -> Result
         notes.xmp.push(more_xmp.into_iter().flat_map(|(_, piece)| piece).collect());
     }
     boxes.sort_by_key(|(order, _)| *order);
+    // Other notes come in such boxes too, the brightness map of an HDR photo for one.
+    let is_c2pa = |piece: &[u8]| piece.get(2 * BOX_HEADER..).is_some_and(|rest| rest.starts_with(C2PA));
+    let numbers: Vec<u16> = boxes.iter().filter(|(_, piece)| is_c2pa(piece)).map(|((number, _), _)| *number).collect();
+    boxes.retain(|((number, _), _)| numbers.contains(number));
     notes.c2pa.extend(boxes.into_iter().flat_map(|(_, piece)| piece));
     Ok(())
 }

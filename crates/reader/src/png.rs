@@ -1,13 +1,27 @@
 //! PNG: a row of chunks, each with a length, a kind and a checksum.
 
-use miniz_oxide::inflate::decompress_to_vec_zlib_with_limit;
-
 use crate::{
     cursor::Cursor,
     metadata::Notes,
-    source::{MAX_BLOCK, Reader, Source},
+    source::{Reader, Source},
     text, tiff,
 };
+
+/// The names of the text chunks that are read.
+const NAMES: [&str; 12] = [
+    "XML:com.adobe.xmp",
+    "Raw profile type xmp",
+    "Raw profile type exif",
+    "Raw profile type APP1",
+    "parameters",
+    "prompt",
+    "AIGC",
+    "Software",
+    "Title",
+    "Description",
+    "Author",
+    "Copyright",
+];
 
 pub(crate) fn scan<S: Source>(file: &mut Reader<S>, notes: &mut Notes) -> Result<(), S::Error> {
     let mut position = 8;
@@ -33,7 +47,7 @@ pub(crate) fn scan<S: Source>(file: &mut Reader<S>, notes: &mut Notes) -> Result
             b"caBX" => notes.c2pa.extend(file.block(start, length)?.unwrap_or_default()),
             b"tEXt" | b"zTXt" | b"iTXt" => {
                 let block = file.block(start, length)?.unwrap_or_default();
-                if let Some((key, words)) = words(&kind, &block) {
+                if let Some((key, words)) = words(file, &kind, &block) {
                     match key.as_str() {
                         "XML:com.adobe.xmp" => notes.xmp.push(words),
                         "Raw profile type xmp" => notes.xmp.extend(raw_profile(&words)),
@@ -73,15 +87,15 @@ fn last_alike<S: Source>(file: &mut Reader<S>, first: u64, header: &[u8; 8], len
 /// ImageMagick writes a block as text: its name, its length and its bytes as hexadecimal digits.
 fn raw_profile(words: &[u8]) -> Option<Vec<u8>> {
     let digits = words.trim_ascii_start().splitn(3, |byte| *byte == b'\n').nth(2)?;
-    let digits: Option<Vec<u32>> =
-        digits.iter().filter(|byte| !byte.is_ascii_whitespace()).map(|byte| char::from(*byte).to_digit(16)).collect();
-    Some(digits?.as_chunks().0.iter().map(|[high, low]| (high << 4 | low) as u8).collect())
+    let digits = digits.iter().filter(|byte| !byte.is_ascii_whitespace());
+    let digits: Option<Vec<u8>> = digits.map(|byte| char::from(*byte).to_digit(16).map(|digit| digit as u8)).collect();
+    Some(digits?.as_chunks().0.iter().map(|[high, low]| high << 4 | low).collect())
 }
 
-/// The key and the words of a text chunk, unpacked.
-fn words(kind: &[u8; 4], block: &[u8]) -> Option<(String, Vec<u8>)> {
+/// The key and the words of a text chunk, unpacked; `None` when nobody asks for that key.
+fn words<S: Source>(file: &mut Reader<S>, kind: &[u8; 4], block: &[u8]) -> Option<(String, Vec<u8>)> {
     let mut block = Cursor(block);
-    let key = text::decode(block.until_zero()?)?;
+    let key = text::decode(block.until_zero()?).filter(|key| NAMES.contains(&key.as_str()))?;
     let packed = match kind {
         b"zTXt" => {
             block.u8()?;
@@ -98,7 +112,7 @@ fn words(kind: &[u8; 4], block: &[u8]) -> Option<(String, Vec<u8>)> {
         _ => false,
     };
     let words = match packed {
-        true => decompress_to_vec_zlib_with_limit(block.0, MAX_BLOCK as usize).ok()?,
+        true => file.unpack(block.0)?,
         false => block.0.to_vec(),
     };
     Some((key, words))

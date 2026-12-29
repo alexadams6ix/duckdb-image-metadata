@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use crate::{
     ai::{self, Ai, AiEvidence},
     text,
@@ -131,12 +133,9 @@ impl Notes {
             })
             .map(|(origin, evidence)| Ai { origin, evidence });
 
-        let mut keywords: Vec<String> = Vec::new();
-        for keyword in all(xmp::DC, "subject") {
-            if !keywords.contains(&keyword) {
-                keywords.push(keyword);
-            }
-        }
+        let mut keywords = all(xmp::DC, "subject");
+        let mut seen = HashSet::new();
+        keywords.retain(|keyword| seen.insert(keyword.clone()));
         let creators = all(xmp::DC, "creator");
         let size = self.size.or(exif.size);
         let number = |space: &str, name: &str| one(space, name).and_then(|value| value.parse().ok());
