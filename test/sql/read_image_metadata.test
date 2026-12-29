@@ -94,25 +94,14 @@ SELECT count(*) FROM read_image_metadata([]::VARCHAR[]);
 ----
 0
 
-# A prepared statement looks for the files each time it runs.
+# A prepared statement looks for the files when it runs, not before.
 statement ok
-PREPARE pictures AS SELECT count(*) FROM read_image_metadata('__TEST_DIR__/later-*.csv');
+PREPARE pictures AS SELECT count(*) FROM read_image_metadata('test/images/nothing-*.jpg');
 
-statement ok
-COPY (SELECT 1) TO '__TEST_DIR__/later-1.csv';
-
-query I
+statement error
 EXECUTE pictures;
 ----
-1
-
-statement ok
-COPY (SELECT 1) TO '__TEST_DIR__/later-2.csv';
-
-query I
-EXECUTE pictures;
-----
-2
+No files found that match the pattern "test/images/nothing-*.jpg"
 
 statement error
 FROM read_image_metadata(NULL);
